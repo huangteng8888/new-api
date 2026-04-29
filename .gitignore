@@ -1,0 +1,18 @@
+# 备份目录
+.backups/
+*.bak.*
+
+# 日志
+logs/*.log
+
+# 数据库
+*.db
+*.db-shm
+*.db-wal
+
+# 下载的二进制文件
+new-api-*
+!.gitignore
+
+# macOS
+.DS_Store
