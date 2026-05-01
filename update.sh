@@ -10,16 +10,11 @@ TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')
 
 echo "[$TIMESTAMP] 开始更新 New-API..." >> $LOG_FILE
 
-# 停止当前服务
 cd $NEW_API_DIR
-pkill -f new-api-v0.13.1 || true
-sleep 2
 
-# 备份当前版本
-if [ -f "$NEW_API_DIR/new-api-v0.13.1" ]; then
-    cp "$NEW_API_DIR/new-api-v0.13.1" "$NEW_API_DIR/new-api-v0.13.1.bak.$(date +%Y%m%d)"
-    echo "[$TIMESTAMP] 已备份当前版本" >> $LOG_FILE
-fi
+# 检查当前运行的版本
+CURRENT_VERSION=$(./new-api-v0.13.1 --version 2>&1 | head -1 || echo "unknown")
+echo "[$TIMESTAMP] 当前版本: $CURRENT_VERSION" >> $LOG_FILE
 
 # 获取最新版本号和下载链接
 echo "[$TIMESTAMP] 获取最新版本信息..." >> $LOG_FILE
@@ -33,6 +28,24 @@ if [ -z "$DOWNLOAD_URL" ]; then
 fi
 
 echo "[$TIMESTAMP] 最新版本: $NEW_TAG" >> $LOG_FILE
+
+# 比较版本，决定是否需要更新
+if [ "$CURRENT_VERSION" = "$NEW_TAG" ]; then
+    echo "[$TIMESTAMP] 版本一致，无需更新" >> $LOG_FILE
+    exit 0
+fi
+
+echo "[$TIMESTAMP] 发现新版本，开始更新..." >> $LOG_FILE
+
+# 停止当前服务
+pkill -f new-api-v0.13.1 || true
+sleep 2
+
+# 备份当前版本
+if [ -f "$NEW_API_DIR/new-api-v0.13.1" ]; then
+    cp "$NEW_API_DIR/new-api-v0.13.1" "$NEW_API_DIR/new-api-v0.13.1.bak.$(date +%Y%m%d)"
+    echo "[$TIMESTAMP] 已备份当前版本" >> $LOG_FILE
+fi
 
 # 下载最新版本
 echo "[$TIMESTAMP] 下载最新版本..." >> $LOG_FILE

@@ -5,39 +5,36 @@
 set -e
 
 LOG_FILE="/home/ht/projects/new-api/logs/failover-monitor.log"
-CLAUDE_SETTINGS="/home/ht/.claude/settings.json"
+CLAUDE_SETTINGS="$HOME/.claude/settings.json"
+HERMES_CONFIG="$HOME/.hermes/config.yaml"
+STATE_FILE="/tmp/failover-state.txt"
 
 # 配置
 MINIMAX_URL="https://api.minimaxi.com/v1/models"
 NEWAPI_URL="http://localhost:3000/v1"
-MINIMAX_API_KEY="${MINIMAX_API_KEY:-}"
-NEWAPI_TOKEN="sk-vSxbre1wL8fmPGrvVDvQzAbhxFoeMZ0PN1bqhukCprKVjvai"
 
-# Hermes 配置
-HERMES_CONFIG="$HOME/.hermes/config.yaml"
-
-# 状态文件
-STATE_FILE="/tmp/failover-state.txt"
+# New-API Tokens
+# Fallback Token (Hermes用, 硅基流动Qwen模型)
+NEWAPI_TOKEN_FALLBACK="sk-vSxbre1wL8fmPGrvVDvQzAbhxFoeMZ0PN1bqhukCprKVjvai"
+# Claude Code Token (Claude模型专用)
+NEWAPI_TOKEN_CLAUDE="sk-O0cdWQBUkFI9lNKKZvxi8yUsZ1qoBAlut8Fud8qqd84uiMLV"
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG_FILE"
 }
 
-# 检查 MiniMax 可用性
 check_minimax() {
     local status
     status=$(curl -s -o /dev/null -w "%{http_code}" "$MINIMAX_URL" --max-time 10 2>/dev/null || echo "000")
     echo "$status"
 }
 
-# 检查 New-API 可用性
 check_newapi() {
     local status
-    status=$(curl -s -o /dev/null -w "%{http_code}" "$NEWAPI_URL/models --max-time 5" 2>/dev/null || echo "000")
+    status=$(curl -s -o /dev/null -w "%{http_code}" "$NEWAPI_URL/models" --max-time 5 2>/dev/null || echo "000")
     echo "$status"
 }
 
-# 获取当前状态
 get_current_state() {
     if [ -f "$STATE_FILE" ]; then
         cat "$STATE_FILE"
@@ -46,7 +43,6 @@ get_current_state() {
     fi
 }
 
-# 保存状态
 save_state() {
     echo "$1" > "$STATE_FILE"
 }
@@ -58,17 +54,15 @@ switch_claude_to_newapi() {
     # 备份
     cp "$CLAUDE_SETTINGS" "$CLAUDE_SETTINGS.bak.$(date +%Y%m%d_%H%M%S)" 2>/dev/null || true
 
-    # 修改 Base URL
-    sed -i 's|https://api.minimaxi.com/anthropic|http://localhost:3000/v1/anthropic|g' "$CLAUDE_SETTINGS" 2>/dev/null || true
+    # 使用 sed 修改配置
+    # 1. 修改 Base URL 为 New-API 的 Claude 兼容端点
+    sed -i 's|https://api.minimaxi.com/anthropic|http://localhost:3000/v1/anthropic|g' "$CLAUDE_SETTINGS" 2>/dev/null
 
-    # 修改 Token
-    if grep -q "localhost:3000" "$CLAUDE_SETTINGS" 2>/dev/null; then
-        log "Claude Code 已切换到 New-API"
-        return 0
-    else
-        log "WARNING: Claude Code 切换可能失败"
-        return 1
-    fi
+    # 2. 修改 Token 为 Claude Code 专用 token
+    # 需要精确替换 ANTHROPIC_AUTH_TOKEN 的值
+    sed -i "s|ANTHROPIC_AUTH_TOKEN.*|ANTHROPIC_AUTH_TOKEN\": \"$NEWAPI_TOKEN_CLAUDE\"|" "$CLAUDE_SETTINGS" 2>/dev/null
+
+    log "Claude Code 已切换到 New-API"
 }
 
 # 切换 Claude Code 回到 MiniMax
@@ -76,17 +70,31 @@ switch_claude_to_minimax() {
     log "切换 Claude Code 回到 MiniMax..."
 
     # 恢复 Base URL
-    sed -i 's|http://localhost:3000/v1/anthropic|https://api.minimaxi.com/anthropic|g' "$CLAUDE_SETTINGS" 2>/dev/null || true
+    sed -i 's|http://localhost:3000/v1/anthropic|https://api.minimaxi.com/anthropic|g' "$CLAUDE_SETTINGS" 2>/dev/null
+
+    # 恢复 Token (从备份文件读取实际token)
+    # 注意: 这里需要真实的 MiniMax token, 从备份中恢复
+    if [ -f "$CLAUDE_SETTINGS.bak.20260429" ]; then
+        # 提取原始token并恢复
+        local orig_token=$(grep "ANTHROPIC_AUTH_TOKEN" "$CLAUDE_SETTINGS.bak.20260429" 2>/dev/null | sed 's/.*: *"\(.*\)".*/\1/')
+        if [ -n "$orig_token" ]; then
+            sed -i "s|ANTHROPIC_AUTH_TOKEN.*|ANTHROPIC_AUTH_TOKEN\": \"$orig_token\"|" "$CLAUDE_SETTINGS" 2>/dev/null
+        fi
+    fi
 
     log "Claude Code 已切换回 MiniMax"
 }
 
-# Hermes 使用 New-API (已经是 fallback 配置，只需确保锁文件正确)
-ensure_hermes_using_newapi() {
-    log "Hermes Fallback 配置已就绪 (New-API)"
+# Hermes 使用 New-API (更新 fallback token)
+update_hermes_fallback() {
+    log "更新 Hermes Fallback Token..."
+
+    # 更新 Hermes 配置中的 fallback api_key
+    sed -i "s|api_key: sk-vSxbre1wL8fmPGrvVDvQzAbhxFoeMZ0PN1bqhukCprKVjvai|api_key: $NEWAPI_TOKEN_CLAUDE|" "$HERMES_CONFIG" 2>/dev/null
+
+    log "Hermes Fallback Token 已更新"
 }
 
-# 主切换逻辑
 perform_failover() {
     local minimax_status=$(check_minimax)
     local newapi_status=$(check_newapi)
@@ -114,6 +122,7 @@ perform_failover() {
             if [ "$current_state" != "using_newapi" ]; then
                 log ">>> MiniMax 不可用，切换到 New-API 备链路 <<<"
                 switch_claude_to_newapi
+                update_hermes_fallback
                 save_state "using_newapi"
             else
                 log "已在 New-API 模式 (MiniMax 仍不可用)"
@@ -127,7 +136,6 @@ perform_failover() {
     log "=== 检查完成 ==="
 }
 
-# 单次检查模式
 case "${1:-}" in
     check|--check)
         perform_failover
@@ -138,7 +146,7 @@ case "${1:-}" in
         echo "New-API: $(check_newapi)"
         echo ""
         echo "Claude Code 配置:"
-        grep -E "ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN" "$CLAUDE_SETTINGS" 2>/dev/null | sed 's/sk-cp-..../sk-cp-***/g; s/sk-..../sk-***/g' | head -2
+        grep -E "ANTHROPIC_BASE_URL|ANTHROPIC_AUTH_TOKEN" "$CLAUDE_SETTINGS" 2>/dev/null | sed 's/sk-cp-..../sk-cp-***/g; s/sk-..../sk-***/g; s/sk-O0cd..../sk-O0cd***/g' | head -2
         ;;
     monitor|--monitor)
         log "开始持续监控 (每30秒检查一次)..."
@@ -149,6 +157,7 @@ case "${1:-}" in
         ;;
     switch-newapi)
         switch_claude_to_newapi
+        update_hermes_fallback
         save_state "using_newapi"
         ;;
     switch-minimax)
@@ -157,12 +166,6 @@ case "${1:-}" in
         ;;
     *)
         echo "用法: $0 {check|status|monitor|switch-newapi|switch-minimax}"
-        echo ""
-        echo "  check        - 执行一次健康检查并切换"
-        echo "  status       - 查看当前状态"
-        echo "  monitor      - 持续监控模式 (每30秒)"
-        echo "  switch-newapi - 手动切换到 New-API"
-        echo "  switch-minimax - 手动切换回 MiniMax"
         exit 1
         ;;
 esac
